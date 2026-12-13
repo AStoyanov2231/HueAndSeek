@@ -1,0 +1,23 @@
+{
+  "name": "hue-and-seek",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.js",
+    "dev": "node server.js --dev",
+    "start": "node server.js",
+    "test": "node --test",
+    "test:rooms": "node scripts/check-rooms.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@fontsource-variable/nunito": "5.3.1",
+    "@fontsource/lilita-one": "5.3.1",
+    "esbuild": "0.28.1",
+    "lucide": "1.91.0",
+    "three": "0.187.0",
+    "ws": "8.23.1"
+  }
+}
