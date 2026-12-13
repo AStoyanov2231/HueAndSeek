@@ -14,6 +14,7 @@ for(const [i,name] of fonts.entries()) {
   await cp('node_modules/'+name+'/files/'+(i?'nunito-latin-wght':'lilita-one-latin-400')+'-normal.woff2',outdir+'/'+(i?'nunito':'lilita')+'.woff2')
 }
 const notices = await Promise.all([...fonts,'three','lucide'].map(async name => name+'\n'+await readFile('node_modules/'+name+'/LICENSE','utf8')))
+notices.push('fflate (bundled with Three.js)\n'+(await readFile('node_modules/three/LICENSE','utf8')).replace(/^Copyright.*$/m,'Copyright (c) 2026 Arjun Barrett'))
 notices.push('Google Draco decoder, distributed with Three.js\n'+await readFile('art/Apache-2.0.txt','utf8'))
 await writeFile(outdir+'/licenses.txt', notices.join('\n\n'))
 const options = {

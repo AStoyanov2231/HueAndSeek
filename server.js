@@ -32,7 +32,7 @@ const server=createServer(async (req,res)=>{
     res.end(data)
   } catch { res.writeHead(404).end() }
 })
-const sockets=new WebSocketServer({server,path:'/play',maxPayload:200_000,perMessageDeflate:{threshold:2048}})
+const sockets=new WebSocketServer({server,path:'/play',maxPayload:4096,perMessageDeflate:{threshold:2048}})
 const rooms=new Map()
 const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 function newCode() {
@@ -42,7 +42,7 @@ function newCode() {
 }
 sockets.on('connection',(ws,req)=>{
   if(process.env.GAME_ORIGIN && req.headers.origin!==process.env.GAME_ORIGIN) return ws.close(1008)
-  let room,p, windowStart=Date.now(), packets=0, bytes=0
+  let room,p, windowStart=Date.now(), packets=0
   const send=message=>{
     if(ws.readyState!==WebSocket.OPEN) return
     if(ws.bufferedAmount>4_000_000) return ws.terminate()
@@ -63,8 +63,8 @@ sockets.on('connection',(ws,req)=>{
   })
   ws.on('message',raw=>{
     const now=Date.now()
-    if(now-windowStart>=1000) { packets=bytes=0; windowStart=now }
-    if(++packets>100 || (bytes+=raw.length)>1_500_000) return ws.close(1008)
+    if(now-windowStart>=1000) { packets=0; windowStart=now }
+    if(++packets>100) return ws.close(1008)
     let m
     try { m=JSON.parse(raw.toString()) } catch { return }
     if(!m || typeof m.type!=='string') return
@@ -101,8 +101,7 @@ sockets.on('connection',(ws,req)=>{
       p.token=randomBytes(20).toString('hex')
     }
     send({type:'joined',code:room.code,token:p.token})
-    room.sync(m.type==='resume',p)
-    for(const q of room.players) if(q.send && p!==q) room.sync(false,q)
+    room.sync()
   })
 })
 
@@ -122,4 +121,4 @@ setInterval(()=>{
 },15000)
 
 const port=Number(process.env.PORT||3000)
-server.listen(port,process.env.HOST || (dev?'127.0.0.1':'0.0.0.0'),()=>console.log('Hue & Seek   http://localhost:'+server.address().port))
+server.listen(port,process.env.HOST || (dev?'127.0.0.1':'0.0.0.0'),()=>console.log('Hide & Snap   http://localhost:'+server.address().port))

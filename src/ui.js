@@ -1,21 +1,19 @@
 import {
   CirclePlus, LogIn, Crosshair, Settings, Volume2, VolumeX, Maximize, Minimize,
   CircleQuestionMark, Pencil, ArrowLeft, ArrowRight, UsersRound, X, Check, ChevronLeft,
-  ChevronRight, Copy, Crown, Camera, Paintbrush, Palette, PaintBucket, Pipette,
-  Undo2, Redo2, Eraser, RotateCw, RotateCcw, Hand, Play, PersonStanding,
+  ChevronRight, Copy, Crown, Camera, Box, RotateCw, RotateCcw, Play, PersonStanding,
   Footprints, Eye, ArrowRightLeft, Trophy, Radio, Bird, MoveUp, Plus,
   ZoomIn, RefreshCw, Menu, Compass, Navigation, Hourglass, Magnet, MessageCircle,
-  Send, LayoutGrid
+  Send, LayoutGrid, Minus, ScanEye
 } from 'lucide'
 import { colors } from './rules.js'
 const icons={
   CirclePlus,LogIn,Crosshair,Settings,Volume2,VolumeX,Maximize,Minimize,
   CircleQuestionMark,Pencil,ArrowLeft,ArrowRight,UsersRound,X,Check,ChevronLeft,
-  ChevronRight,Copy,Crown,Camera,Paintbrush,Palette,PaintBucket,Pipette,
-  Undo2,Redo2,Eraser,RotateCw,RotateCcw,Hand,Play,PersonStanding,
+  ChevronRight,Copy,Crown,Camera,Box,RotateCw,RotateCcw,Play,PersonStanding,
   Footprints,Eye,ArrowRightLeft,Trophy,Radio,Bird,MoveUp,Plus,
   ZoomIn,RefreshCw,Menu,Compass,Navigation,Hourglass,Magnet,MessageCircle,
-  Send,LayoutGrid
+  Send,LayoutGrid,Minus,ScanEye
 }
 export function icon(name) {
   const data=icons[name]
@@ -24,6 +22,12 @@ export function icon(name) {
 }
 export const $=s=>document.querySelector(s)
 export const ui=$('#ui'), modal=$('#modal')
+export function fullscreenButton(menu=false) {
+  if(!document.fullscreenEnabled) return ''
+  const symbol=document.fullscreenElement?'Minimize':'Maximize'
+  if(!menu) return panelButton('full',symbol,'Toggle fullscreen')
+  return `<button class="chunk" data-act="full">${icon(symbol)}${document.fullscreenElement?'Exit fullscreen':'Fullscreen'}</button>`
+}
 export const panelButton=(act,symbol,label,cls='')=>'<button type="button" class="round '+cls+'" data-act="'+act+'" aria-label="'+label+'" title="'+label+'">'+icon(symbol)+'</button>'
 export const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 export function avatar(tint) {

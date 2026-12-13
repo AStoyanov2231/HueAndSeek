@@ -1,7 +1,7 @@
 import { WebSocket } from 'ws'
 import assert from 'node:assert/strict'
-import { Actor } from '../src/actor.js'
-import { maxPlayers } from '../src/rules.js'
+import { mapFor } from '../src/levels.js'
+import { maxPlayers, copyProp } from '../src/rules.js'
 
 const url='ws://127.0.0.1:'+(process.env.PORT||3000)+'/play'
 const clients=[]
@@ -57,28 +57,23 @@ try {
   host.command('set',{key:'mode',value:'echo'})
   host.command('start')
   const active=[host,...guests]
-  const model=new Actor()
-  const skins=new Set()
+  const props=new Map()
   for(const [i,ws] of active.entries()) {
-    const s=await ws.waitFor('state',m=>m.phase==='paint')
+    const s=await ws.waitFor('state',m=>m.phase==='hide')
     assert.equal(s.players.filter(p=>p.pos).length,1)
-    model.fill('#'+(0x637b50+0x000809*i).toString(16))
-    const data=model.encode()
-    skins.add(data)
-    ws.command('skin',{data,finish:[.2,.7]})
+    const map=mapFor(s.stage)
+    const {pos}=s.players.find(p=>p.id===s.me)
+    const options=map.props.filter(o=>copyProp({...pos},map,o.id))
+    const prop=options[i%options.length].id
+    props.set(s.me,prop)
+    ws.command('copy',{prop})
+    assert.equal((await ws.waitFor('form')).pos.prop,prop)
     ws.command('ready',{ready:true})
   }
+  assert.ok(new Set(props.values()).size>1)
   for(const ws of active) {
     const state=await ws.waitFor('state',m=>m.phase==='seek')
-    assert.ok(state.players.every(p=>p.pos && p.body))
-    const seen=new Set()
-    for(let i=0;i<maxPlayers;i++) {
-      const skin=await ws.waitFor('skin')
-      assert.ok(skins.has(skin.data))
-      assert.deepEqual(skin.finish,[.2,.7])
-      seen.add(skin.id)
-    }
-    assert.equal(seen.size,maxPlayers)
+    assert.ok(state.players.every(p=>p.pos && p.body && p.body.prop===props.get(p.id)))
   }
   const guest=guests[0]
   guest.close()
@@ -91,7 +86,7 @@ try {
   const restored=await returning.waitFor('state')
   assert.equal(restored.me,id)
   assert.equal(restored.phase,'seek')
-  assert.ok(skins.has((await returning.waitFor('skin')).data))
+  assert.ok(restored.players.every(p=>p.body.prop===props.get(p.id)))
   const stale=await open()
   stale.command('resume',{code,token:guest.ticket.token})
   await stale.waitFor('expired')
@@ -101,7 +96,7 @@ try {
   const migrated=await returning.waitFor('state',s=>s.players.length===maxPlayers-1)
   assert.notEqual(migrated.host,full.host)
   assert.ok(migrated.players.find(p=>p.id===migrated.host)?.online)
-  console.log('Passed 12-player room, capacity, chat isolation, paint, decoys, resume and host migration.')
+  console.log('Passed 12-player room, capacity, chat isolation, prop copying, decoys, resume and host migration.')
 } finally {
   for(const ws of clients) if(ws.readyState===WebSocket.OPEN) {
     ws.command('leave')

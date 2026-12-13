@@ -44,12 +44,12 @@ export function audioOn() {
   },223)
 }
 const cues={click:[510,745],enter:[430,570,860],tick:[810],ready:[490,622,740],found:[660,831,988,1318],miss:[265,195],
-  chirp:[1100,1450,1250],win:[523,660,784,1046,1318],end:[587,493,392,293],ping:[920,690,920],paint:[370,460]}
+  chirp:[1100,1450,1250],win:[523,660,784,1046,1318],end:[587,493,392,293],ping:[920,690,920],copy:[392,587,784]}
 export function sound(key) {
   if(!ctx || settings.mute) return
   if(key==='snap') { note(fx,630,.09,.43,0,'triangle',94); note(fx,380,.1,.31,.061,'square',80); return }
   if(key==='jump') { note(fx,235,.26,.38,0,'sine',695); return }
   if(key==='step') { note(fx,134,.13,.14,0,'triangle',57); return }
-  const short=key==='click' || key==='paint'
+  const short=key==='click' || key==='copy'
   cues[key]?.forEach((f,i)=>note(fx,f,short?.13:.32,short?.24:.42,i*(short?.042:.084),'sine',f*1.04))
 }

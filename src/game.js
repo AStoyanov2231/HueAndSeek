@@ -1,35 +1,73 @@
 import * as T from 'three'
-import { Actor } from './actor.js'
-import { makeBrush } from './brush.js'
-import { connectMixer,paintOptions } from './palette.js'
+import { mannequin } from './actor.js'
 import { makeInterior, disposeTree, shadowMaterial } from './interior.js'
+import { makeViewfinder } from './viewfinder.js'
+import { makeLighting } from './lighting.js'
 import { edge, mapFor } from './levels.js'
-import { move, heightAt, ceilingAt, eyeHeight, obstruction, heights, visible, step, clamp, diffAngle, poses, cooldown, pingDelay, chirpDelay, timeText } from './rules.js'
+import { move, heightAt, ceilingAt, eyeHeight, obstruction, sizeOf, wallDepth, canRelocate, copyProp, visible, step, clamp, diffAngle, cooldown, pingDelay, chirpDelay, timeText } from './rules.js'
 import { settings,sound } from './sound.js'
-import { $,ui,modal,notify,escape,icon,panelButton } from './ui.js'
+import { $,ui,modal,notify,escape,icon,panelButton,fullscreenButton } from './ui.js'
 
 const PI=Math.PI
 const position=(p,h=0)=>new T.Vector3(p.x,p.y+h,p.z)
 const circle=(yaw,pitch)=>new T.Vector3(Math.sin(yaw)*Math.cos(pitch),-Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch))
 const hotkey=(key,label)=>'<kbd>'+key+'</kbd>'+label
-const compact=(act,symbol,label,key='')=>`<button class="pill" data-act="${act}">${icon(symbol)}${label}${key?'<kbd>'+key+'</kbd>':''}</button>`
+const compact=(act,symbol,label,key='')=>`<button class="pill" data-act="${act}"${label?'':' aria-label="Rotate '+(act==='turn:1'?'left':'right')+'"'}>${icon(symbol)}${label}${key?'<kbd>'+key+'</kbd>':''}</button>`
 const toolbar=(act,symbol,label)=>panelButton(act,symbol,label,'tool')
 const touch=matchMedia('(pointer:coarse)').matches
 const mod=(n,total)=>(n+total)%total
 
-function rigNode(actor,scene,shadow) {
-  const blob=new T.Mesh(new T.PlaneGeometry(1.43,1.27),shadow)
-  blob.rotation.x=-PI/2
-  scene.add(actor.root,blob)
-  return {actor,blob,walk:0}
+function rigNode(player,hunter,scene,shadow) {
+  const root=new T.Group()
+  root.userData.id=player.id
+  const blob=new T.Mesh(new T.PlaneGeometry(1,1),shadow)
+  root.visible=blob.visible=false
+  scene.add(root,blob)
+  return {root,blob,shadow,tint:player.tint,hunter,walk:0}
 }
-function setRig(node,loc,angle,pose,t,walk=0,air=false) {
-  const {root}=node.actor
+
+function setRig(node,loc,map,stage,t,preview=false) {
+  const {root,blob}=node
+  if(node.prop!==loc.prop) {
+    if(node.walker) disposeTree(node.walker.root)
+    node.prop=loc.prop
+    root.clear()
+    node.walker=loc.prop==null?mannequin(node.tint,node.hunter):null
+    const model=node.walker?.root || stage.props.copy(loc.prop)
+    model.position.set(0,0,0)
+    root.add(model)
+  }
+  if(preview) {
+    const {w,h,d}=map.props[loc.prop]
+    root.scale.setScalar(1.73/Math.max(w,h,d))
+    root.position.set(0,25,0)
+    root.rotation.y=t*.71
+    blob.visible=false
+    return
+  }
   root.position.set(loc.x,loc.y,loc.z)
-  root.rotation.y=angle
-  node.actor.pose(pose,t,walk,air)
-  node.blob.position.set(loc.x,loc.y+.025,loc.z)
-  node.blob.visible=root.visible && !air && !loc.wall
+  root.rotation.y=node.hunter?loc.yaw+PI:loc.a
+  const shape=sizeOf(map,loc),{rx,rz,h}=shape
+  const air=!!loc.vy
+  node.walker?.animate(t,node.walk,air,loc.crouch,loc.wall)
+  blob.material=node.shadow
+  if(loc.wall) {
+    const {nx,nz}=loc.wall
+    const depth=wallDepth(shape,loc.wall)-.03
+    blob.rotation.set(0,Math.atan2(nx,nz),0)
+    blob.position.set(loc.x-nx*depth,loc.y+h*.5,loc.z-nz*depth)
+    blob.scale.set((nx?rz:rx)*3.2,h*1.35,1)
+  } else {
+    blob.rotation.set(-PI/2,loc.a,0,'YXZ')
+    blob.position.set(loc.x,loc.y+.021,loc.z)
+    if(node.walker) blob.scale.set(rx*3.8,rz*3.8,1)
+    else {
+      const footprint=stage.props.floorShadow(loc.prop)
+      blob.material=footprint.material
+      blob.scale.set(footprint.width,footprint.depth,1)
+    }
+  }
+  blob.visible=!air
 }
 
 export class Game {
@@ -38,6 +76,7 @@ export class Game {
     this.pause=pause
     this.canvas=$('#scene')
     this.gl=new T.WebGLRenderer({canvas:this.canvas,antialias:true,powerPreference:'high-performance'})
+    this.lighting=makeLighting(this.gl)
     this.camera=new T.PerspectiveCamera(67,1,.028,130)
     this.camera.rotation.order='YXZ'
     this.ray=new T.Raycaster()
@@ -45,17 +84,17 @@ export class Game {
     this.stick={s:0,f:0}
     this.actors=new Map()
     this.bodies=new Map()
-    this.color='#48b771'
-    this.radius=.095
-    this.recent=[]
-    this.tool='brush'
     this.animated=[]
     this.bindInput()
     this.loop=this.loop.bind(this)
   }
   resize() {
-    this.gl.setPixelRatio(settings.quality==='low'?.78:Math.min(devicePixelRatio,settings.quality==='high'?2:1.35))
+    const quality=settings.quality
+    const pixels=quality==='high'?3800000:quality==='low'?1250000:1950000
+    const ratio=quality==='low'?.78:Math.min(devicePixelRatio,quality==='high'?2:1.35)
+    this.gl.setPixelRatio(Math.min(ratio,Math.sqrt(pixels/(innerWidth*innerHeight))))
     this.gl.setSize(innerWidth,innerHeight,false)
+    this.lighting.resize(this.canvas.width,this.canvas.height,quality)
     this.camera.aspect=innerWidth/innerHeight
     this.camera.updateProjectionMatrix()
   }
@@ -67,6 +106,7 @@ export class Game {
     this.active=false
     this.state=null
     cancelAnimationFrame(this.raf)
+    this.lighting.resize(1,1,'low')
     if(this.stage) {
       disposeTree(this.stage.scene)
       this.stage=null
@@ -81,33 +121,31 @@ export class Game {
     }
     this.keys.clear()
     this.drag=null
-    this.sample=null
     this.stick={s:0,f:0}
     this.jump=this.attach=false
     const stick=$('#joystick i')
     if(stick) stick.style.transform=''
   }
   captureMouse() {
-    if(touch || !this.active || !this.roaming || this.locked || modal.open || document.activeElement?.matches('input[type=text]')) return
-    if(!this.canvas.requestPointerLock) { this.freeLook=true; return }
+    if(touch || !this.active || !this.mouseLook || this.locked || modal.open || document.activeElement?.matches('input[type=text]')) return
+    if(!this.canvas.requestPointerLock) { this.freeLook=true; this.mouseHint(); return }
     this.canvas.requestPointerLock()?.catch(()=>this.mouseHint())
   }
   mouseHint() {
     const hint=$('#lock-hint')
-    if(hint) hint.textContent=this.locked?'Esc  Menu  ·  V  Cursor':this.freeLook?'Mouse to look':'Click to look'
+    if(hint) hint.textContent=this.locked?'V  Cursor':this.freeLook?'Mouse to look':'Click to look'
     if($('#capture')) $('#capture').hidden=this.locked || this.freeLook
   }
   get now() { return Date.now()+this.state.clockOffset }
-  get painting() { return this.view==='paint' }
   get frozen() { return this.view==='watch' }
   get hunting() { return this.view==='seek' || this.view==='warm' }
   get firstPerson() { return this.view==='move' && !this.third && !this.local.wall }
   get roaming() { return ['seek','warm','move'].includes(this.view) }
-  get mine() { return this.actors.get(this.me.id)?.actor }
+  get mouseLook() { return this.roaming || !!this.fly }
   get locked() { return document.pointerLockElement===this.canvas }
   find(id) { return this.state.players.find(p=>p.id===id) }
   huntingPlayer(p) {
-    return p.role==='seek' || (this.state.phase!=='paint' && (this.state.rules.mode==='echo' || (this.state.rules.mode==='switch' && p.found)))
+    return p.role==='seek' || (this.state.phase!=='hide' && (this.state.rules.mode==='echo' || (this.state.rules.mode==='switch' && p.found)))
   }
   sync(state,prev) {
     const changed=!this.active || state.phase!==prev?.phase || state.round!==prev?.round
@@ -115,9 +153,12 @@ export class Game {
     this.me=this.find(state.me)
     const {me}=this
     const {phase,players}=state
-    const converted=!changed && phase==='seek' && this.huntingPlayer(me) && this.view==='watch'
-    if(changed || converted) {
-      this.release(phase==='seek' && this.huntingPlayer(me))
+    const view=phase==='preview'?'preview':
+      phase==='hide'?(me.role==='seek'?'warm':me.ready?'locked':'move'):
+      this.huntingPlayer(me)?'seek':!me.ready && canRelocate(state.rules.mode,me)?'move':'watch'
+    const switching=changed || view!==this.view
+    if(switching) {
+      this.release(view==='seek')
       this.local=me.pos && {...me.pos}
       this.previous=this.visual=null
       this.rise=0
@@ -125,8 +166,8 @@ export class Game {
       this.yaw=me.pos?.yaw||0
       this.pitch=me.pos?.pitch??-.19
       this.crouch=!!me.pos?.crouch
-      this.third=false
-      this.view=phase==='preview'?'preview':phase==='paint'?(me.role==='seek'?'warm':me.ready?'locked':'move'):this.huntingPlayer(me)?'seek':'watch'
+      this.third=me.pos?.prop!=null
+      this.view=view
       this.elapsed=0
       this.safeOrbit=null
       this.ping=null
@@ -136,19 +177,15 @@ export class Game {
       this.zoom=1
       this.focus=0
       this.warmScore=0
+      this.revealing=false
+      this.captured=-Infinity
       this.chirp=null
       this.lastSecond=-1
       this.shotAt=state.shotAt
       this.pingAt=state.pingAt
       this.chirpAt=state.chirpAt
-      this.dirty=false
-      if(phase==='paint') {
-        this.undoStack=[]
-        this.redoStack=[]
-        this.tool='brush'
-      }
-      if(phase==='seek') sound('ready')
-      if(converted) notify('You’re a seeker now. Find the others!')
+      if(changed && phase==='seek') sound('ready')
+      if(!changed && view==='seek') notify('You’re a seeker now. Find the others!')
     }
     if(!this.active) {
       this.canvas.hidden=false
@@ -160,7 +197,7 @@ export class Game {
     if(!this.stage || this.map!==mapFor(state.stage)) {
       if(this.stage) disposeTree(this.stage.scene)
       this.map=mapFor(state.stage)
-      const stage=this.stage=makeInterior(this.map)
+      const stage=this.stage=makeInterior(this.map,this.lighting.mirror)
       document.body.classList.add('indoor')
       this.loading=!!stage.ready
       document.body.dataset.map=this.map.theme.name
@@ -168,6 +205,7 @@ export class Game {
       document.body.classList.toggle('loading',this.loading)
       stage.ready?.then(()=>{
         if(this.stage!==stage) return disposeTree(stage.scene)
+        this.lighting.prepare(stage.scene)
         document.body.classList.remove('loading')
         this.loading=false
       }).catch(e=>{
@@ -182,7 +220,7 @@ export class Game {
       this.animated=[]
       this.warm=null
       this.studio=null
-      this.shadow=shadowMaterial(.3)
+      this.shadow=shadowMaterial(.48)
     }
     if(changed) {
       this.clearRigs(this.actors)
@@ -194,46 +232,37 @@ export class Game {
     }
     const scene=this.stage.scene
     for(const p of players) {
-      if((phase==='paint' && p.pos) || (phase==='seek' && this.huntingPlayer(p))) {
+      if((phase==='hide' && p.pos) || (phase==='seek' && this.huntingPlayer(p))) {
         if(!this.actors.has(p.id)) {
-          const g=new Actor(this.huntingPlayer(p)?p.tint:null)
-          if(p.pos.color) g.fill(p.pos.color,true)
-          const node=rigNode(g,scene,this.shadow)
+          const node=rigNode(p,this.huntingPlayer(p),scene,this.shadow)
           this.actors.set(p.id,node)
           node.loc={...p.pos}
         }
         const actor=this.actors.get(p.id)
         actor.target={...p.pos}
       }
-      if(p.body && !this.bodies.has(p.id)) {
-        const g=new Actor(null)
-        g.root.userData.id=p.id
-        if(p.body.color) g.fill(p.body.color,true)
-        const node=rigNode(g,scene,this.shadow)
-        // A slow connection must never flash an unpainted silhouette to seekers.
-        node.waiting=p.body.painted
-        if(node.waiting) g.root.visible=node.blob.visible=false
-        this.bodies.set(p.id,node)
-        if(phase==='seek' || phase==='results') setRig(node,p.body,p.body.a,p.body.pose,0)
+      if(p.body) {
+        if(!this.bodies.has(p.id)) this.bodies.set(p.id,rigNode(p,false,scene,this.shadow))
+        const node=this.bodies.get(p.id)
+        node.loc={...p.body}
+        node.target=p.body
       }
     }
     for(const nodes of [this.actors,this.bodies]) {
       for(const [id,node] of nodes) if(!this.find(id)) this.removeRig(nodes,id,node)
     }
-    if(phase==='paint' && me.role==='hide' && me.ready && this.view!=='locked') {
-      this.view='locked'
-      this.placeCamera(this.local)
-      this.release()
+    if(switching) {
+      if(this.frozen) this.placeCamera(me.body)
+      else if(this.view==='locked' || this.local?.wall) this.placeCamera(this.local)
     }
-    if(this.view==='locked' && !me.ready) { this.view='move'; this.captureMouse() }
-    if(changed && this.frozen) this.placeCamera(me.body)
-    if(changed && this.local?.wall) this.placeCamera(this.local)
-    this.hud()
+    const catches=players.filter(p=>p.found).length
+    if(switching || catches!==prev?.players.filter(p=>p.found).length || players.length!==prev?.players.length) this.hud()
     this.updateCamera()
-    if((changed || converted) && navigator.userActivation?.isActive) this.captureMouse()
+    if(switching && navigator.userActivation?.isActive) this.captureMouse()
   }
   removeRig(nodes,id,node) {
-    node.actor.dispose()
+    if(node.walker) disposeTree(node.walker.root)
+    node.root.removeFromParent()
     node.blob.geometry.dispose()
     node.blob.removeFromParent()
     nodes.delete(id)
@@ -245,6 +274,8 @@ export class Game {
     if(!this.active) return
     this.release()
     this.state=state
+    this.me=this.find(state.me)
+    this.stage.props.select(null)
     this.view='results'
     this.focus=0
     this.revealing=false
@@ -253,7 +284,7 @@ export class Game {
     this.zoom=1
     this.follow=null
     this.fly=null
-    for(const node of this.actors.values()) { node.actor.root.visible=false; node.blob.visible=false }
+    for(const node of this.actors.values()) { node.root.visible=false; node.blob.visible=false }
   }
   reveal(on) {
     this.revealing=on
@@ -308,26 +339,32 @@ export class Game {
     if(!this.active) return
     if(m.type==='frame') {
       for(const [id,loc] of m.list) {
-        const node=this.actors.get(id)
+        const node=this.actors.get(id) || this.bodies.get(id)
         if(!node) continue
         node.target=loc
+        if(!this.actors.has(id)) this.find(id).body=loc
         if(id===this.me.id && this.local && loc.n<=this.local.n) {
           this.pending=this.pending.filter(cmd=>cmd.n>loc.n)
           const predicted={...loc}
           for(const input of this.pending) move(predicted,input,this.map)
-          const {x,y,z,vy,wall,crouch}=predicted
-          const latched=!!this.local.wall
-          Object.assign(this.local,{x,y,z,vy,wall,crouch})
-          if(latched!==!!wall) this.hud()
+          const {x,y,z,vy,wall,crouch,prop,a}=predicted
+          const changed=!!this.local.wall!==!!wall || this.local.prop!==prop
+          Object.assign(this.local,{x,y,z,vy,wall,crouch,prop,a})
+          if(changed) {
+            this.previous=this.visual=null
+            this.rise=0
+            this.third=prop!=null
+            this.crouch=crouch
+            this.zoom=1
+            if(this.third && !wall) this.pitch=-.2
+            this.hud()
+          }
         }
       }
     }
-    if(m.type==='skin') {
-      const node=this.state.phase==='paint'?this.actors.get(m.id):this.bodies.get(m.id)
-      if(node) {
-        node.actor.decode(m.data,m.finish)
-        node.waiting=false
-      }
+    if(m.type==='form' && this.local) {
+      this.event({type:'frame',list:[[this.me.id,m.pos]]})
+      sound('copy')
     }
     if(m.type==='catch') {
       const who=this.find(m.id),target=this.find(m.target)
@@ -398,136 +435,91 @@ export class Game {
       }
       if(e.key==='Escape') {
         e.preventDefault()
-        if(this.painting) this.action('paint')
-        else if(this.revealing) $('.reveal').click()
+        if(this.revealing) $('.reveal').click()
         else if(this.view!=='results') this.pause()
         return
       }
       if(e.code==='Space' || e.code.startsWith('Arrow') || this.roaming && e.key==='Control') e.preventDefault()
       this.keys.add(e.code)
-      if(e.repeat) return
-      if(e.code==='KeyV' && this.roaming) {
+      if(e.repeat || this.loading) return
+      if(e.code==='KeyG' && !e.metaKey && !e.ctrlKey && !e.altKey) $('#ui [data-act="full"]')?.click()
+      if(e.code==='KeyV' && this.mouseLook) {
         if(this.locked) this.release()
         else this.captureMouse()
         return
       }
-      if(e.code==='Enter' && this.state.phase==='paint') this.action('ready')
-      if(e.code==='Space') {
-        if(this.painting) {
-          this.sample={...this.pointer,behind:true}
-          this.drag=null
-        } else if(this.roaming && !this.local.wall) this.jump=true
+      if(e.code==='Enter' && $('#ui [data-act="ready"]')) {
+        e.preventDefault()
+        this.action('ready')
       }
+      if(e.code==='Space' && this.roaming && !this.local.wall) this.jump=true
       if(e.key==='Shift' && this.view==='move' && this.local.wall) this.attach=true
-      if(e.code==='KeyF') {
-        if(this.hunting) this.snap(innerWidth/2,innerHeight/2)
-        else if(this.frozen) this.action('watch')
-        else this.action('paint')
-        return
-      }
-      if(e.code==='KeyQ') this.action('pose')
+      if(e.code==='KeyF') this.action(this.hunting?'snap':this.frozen?'watch':'copy')
       if(e.code==='KeyE' && this.view==='move') this.action('attach')
       if(e.code==='KeyB' && this.view==='move') this.action('camera')
       if(e.code==='KeyC' && this.roaming && !this.local.wall) this.action('crouch')
-      if(e.code==='KeyR') this.action(this.view==='seek'?'ping':'pose')
+      if(e.code==='KeyR' && this.view==='seek') this.action('ping')
+      if(this.view==='move') {
+        if(e.code==='KeyQ' || e.code==='KeyR') this.action('turn',e.code==='KeyQ'?1:-1)
+        if(e.code==='KeyX') this.action('reset')
+      }
       if(e.code==='KeyH' || e.code==='Digit1') this.action('chirp')
       if(e.code==='Digit5' && this.frozen) this.action('fly')
-      if(this.painting) {
-        const act={KeyZ:e.shiftKey?'redo':'undo',KeyY:'redo',KeyI:'pick',KeyG:'fill',KeyB:'brush',KeyE:'turn',KeyX:'erase'}[e.code]
-        if(act) { e.preventDefault(); this.action(act) }
-        if(e.code==='BracketLeft' || e.code==='BracketRight') this.size(this.radius*(e.code==='BracketLeft'?.8:1.25))
-      }
     })
-    window.addEventListener('keyup',e=>{
-      this.keys.delete(e.code)
-      if(e.code==='Space' && this.painting) this.cursor()
-    })
+    window.addEventListener('keyup',e=>this.keys.delete(e.code))
     canvas.addEventListener('contextmenu',e=>e.preventDefault())
     canvas.addEventListener('wheel',e=>{
       if(!this.active || modal.open) return
       e.preventDefault()
       const delta=clamp(e.deltaY*(e.deltaMode===1?32:e.deltaMode===2?120:1),-150,150)
-      if(this.painting && !e.altKey && !e.ctrlKey) {
-        this.pointer={x:e.clientX,y:e.clientY}
-        if(this.tool!=='brush') this.setTool('brush')
-        this.size(this.radius*Math.exp(-delta*.0024))
-      } else this.changeZoom(-delta*.0015)
+      this.changeZoom(-delta*.0015)
     },{passive:false})
     canvas.addEventListener('pointerdown',e=>{
       if(!this.active || modal.open || this.loading || this.drag) return
       const {clientX:x,clientY:y}=e
-      const mouse=e.pointerType==='mouse'
-      if(this.roaming && mouse) {
-        if(!this.locked && !this.freeLook) return this.captureMouse()
-        if(this.hunting && e.button===0) this.snap(innerWidth/2,innerHeight/2)
-        return
+      if(e.pointerType==='mouse') {
+        if(this.mouseLook) {
+          if(!this.locked && !this.freeLook) return this.captureMouse()
+          if(e.button===0 && this.roaming) this.action(this.hunting?'snap':'copy')
+          return
+        }
+        if(e.button!==2) return
       }
-      if(this.painting && (this.tool==='pick' || e.altKey || this.keys.has('Space')) && e.button===0) {
-        this.sample={x,y,behind:this.keys.has('Space')}
-        return
-      }
-      let mode='orbit'
-      if(this.painting) {
-        if(e.button===2) mode=e.altKey?'zoom':'size'
-        else if(e.button===0 && this.tool!=='hand') mode='brush'
-      }
-      if(e.button===1) e.preventDefault()
       canvas.setPointerCapture(e.pointerId)
-      this.drag={id:e.pointerId,x,y,dist:0,mode,erase:e.shiftKey}
-      if(mode==='brush') {
-        const hit=this.intersection(this.mine.root,x,y)
-        if(hit) this.stroke(hit.point)
-      }
+      this.drag={id:e.pointerId,x,y,dist:0}
     })
     canvas.addEventListener('pointermove',e=>{
       if(!this.active || modal.open || this.loading) return
-      if(this.roaming && (this.locked || (this.freeLook && e.pointerType==='mouse'))) {
+      if(this.mouseLook && (this.locked || (this.freeLook && e.pointerType==='mouse'))) {
         if(!(e.buttons&1)) this.look(e.movementX,e.movementY)
         return
       }
-      const {clientX:x,clientY:y}=e
-      if(this.painting) {
-        this.pointer={x,y}
-        if(this.keys.has('Space')) this.sample={x,y,behind:true,quiet:true}
-        this.cursor()
-      }
-      const drag=this.drag
+      const {clientX:x,clientY:y}=e,drag=this.drag
       if(!drag || drag.id!==e.pointerId) return
       const dx=x-drag.x,dy=y-drag.y
       drag.dist+=Math.hypot(dx,dy)
-      if(drag.mode==='brush' && this.painting) {
-        const n=Math.min(12,Math.ceil(Math.hypot(dx,dy)/Math.min(11,this.radius*240)))
-        for(let i=1;i<=n;i++) {
-          const hit=this.intersection(this.mine.root,drag.x+dx*i/n,drag.y+dy*i/n)
-          if(hit) this.stroke(hit.point)
-        }
-      } else if(drag.mode==='size') this.size(this.radius*Math.exp(dx*.011))
-      else if(drag.mode==='zoom') this.changeZoom(dx*.008)
-      else this.look(dx,dy)
+      this.look(dx,dy)
       drag.x=x; drag.y=y
     })
     const up=e=>{
       if(!this.drag || this.drag.id!==e.pointerId) return
-      if(e.button===0 && e.type==='pointerup' && this.drag.dist<6 && this.hunting) this.snap(e.clientX,e.clientY)
+      if(e.button===0 && e.type==='pointerup' && this.drag.dist<6) {
+        if(this.hunting) this.snap(e.clientX,e.clientY)
+        else if(this.view==='move') this.copy(e.clientX,e.clientY)
+      }
       this.drag=null
     }
     canvas.addEventListener('pointerup',up)
     canvas.addEventListener('pointercancel',up)
-    canvas.addEventListener('pointerleave',()=>{ if($('#brush-cursor')) $('#brush-cursor').hidden=true })
     document.addEventListener('pointerlockchange',()=>{
       this.mouseHint()
-      if(!this.locked && !this.unlocking && this.active && this.roaming && !modal.open) this.pause()
+      if(!this.locked && !this.unlocking && this.active && this.mouseLook && !modal.open) this.pause()
       this.unlocking=false
     })
     document.addEventListener('pointerlockerror',()=>{
-      if(!this.active || !this.roaming) return
+      if(!this.active || !this.mouseLook) return
       this.freeLook=true
       this.mouseHint()
-    })
-    ui.addEventListener('input',e=>{
-      if(!this.active) return
-      if(e.target.id==='custom-color') this.choose(e.target.value)
-      if(e.target.id==='radius') this.size(Number(e.target.value))
     })
     ui.addEventListener('pointerdown',e=>{
       const stick=e.target.closest('#joystick')
@@ -588,15 +580,15 @@ export class Game {
       const grab=this.view==='move' && !p.wall && f>.3 && (this.jump || p.vy>0 && down('Space'))
       const input={type:'move',s,f,yaw:this.yaw,pitch:this.pitch,jump:this.jump,run,n:p.n+1,attach:this.attach,grab,crouch:this.crouch}
       if(this.jump && p.vy===0) sound('jump')
-      const latched=!!p.wall
+      const latched=p.wall
       this.jump=this.attach=false
       move(p,input,this.map)
       if(!latched && input.attach && !p.wall) notify('Move closer to a wall or tall prop.',1500)
-      if(latched!==!!p.wall) {
+      if(!!latched!==!!p.wall) {
         this.previous=null
         this.rise=0
         if(p.wall) { this.crouch=false; this.placeCamera(p) }
-        else { this.yaw=p.a+PI; this.pitch=-.09; this.zoom=1 }
+        else { this.yaw=diffAngle(Math.atan2(latched.nx,latched.nz)+PI,0); this.pitch=-.09; this.zoom=1 }
         this.hud()
       } else if(!p.wall && !p.vy && p.y>this.previous.y) this.rise+=p.y-this.previous.y
       this.pending.push(input)
@@ -613,44 +605,45 @@ export class Game {
       this.stepAt=this.now+(run?236:320)
     }
   }
+  interpolate({loc,target},dt) {
+    const k=loc.prop===target.prop?1-Math.exp(-dt*15):1
+    for(const key of ['x','y','z']) loc[key]+=(target[key]-loc[key])*k
+    for(const key of ['a','yaw','pitch']) if(target[key]!=null) loc[key]=loc[key]==null?target[key]:loc[key]+diffAngle(target[key],loc[key])*k
+    loc.prop=target.prop
+    loc.vy=target.vy
+    loc.wall=target.wall
+    loc.crouch=target.crouch
+  }
   updateRigs(t,dt) {
+    if(this.loading) return
     const {view,state,me}=this
     if(view!=='results') for(const [id,node] of this.actors) {
       const self=id===me.id,loc=self?(this.visual||this.local):node.loc
       if(!loc || !this.find(id)) continue
       let speed=0
       if(!self) {
-        const k=1-Math.exp(-dt*15)
         speed=clamp(Math.hypot(loc.x-node.target.x,loc.z-node.target.z)*2.8,0,1)
-        for(const key of ['x','y','z']) loc[key]+=(node.target[key]-loc[key])*k
-        for(const key of ['a','yaw','pitch']) loc[key]+=diffAngle(node.target[key],loc[key])*k
-        loc.pose=node.target.pose
-        loc.vy=node.target.vy
-        loc.wall=node.target.wall
-        loc.crouch=node.target.crouch
+        this.interpolate(node,dt)
       } else if(this.roaming) {
         speed=Number(Math.abs(this.stick.s)+Math.abs(this.stick.f)>.04 || ['KeyW','KeyS','KeyA','KeyD'].some(k=>this.keys.has(k)))
       }
-      const hunter=this.huntingPlayer(this.find(id))
-      node.actor.root.visible=!(hunter && (self || id===this.follow) || self && (this.firstPerson || this.painting && (this.keys.has('Space') || this.sample?.behind)))
+      node.root.visible=!(node.hunter && (self || id===this.follow) || self && this.firstPerson)
       node.walk+=(speed-node.walk)*(1-Math.exp(-dt*19))
-      const pose=loc.crouch?4:(!loc.wall && node.walk>.1 || hunter)?0:loc.pose
-      if(node.actor.root.visible) setRig(node,loc,hunter?loc.yaw+PI:loc.a,pose,t,loc.wall?0:node.walk,loc.vy!==0)
+      if(node.root.visible) setRig(node,loc,this.map,this.stage,t)
       else node.blob.visible=false
     }
-    const selected=this.focused()
+    const selected=view==='preview' && this.focused()
     for(const [id,node] of this.bodies) {
       const p=this.find(id)
-      if(!p || node.waiting) continue
-      if(view==='preview') {
-        node.actor.root.visible=p===selected
-        if(p===selected) setRig(node,{x:0,y:25,z:0},t*.71,p.body.pose,t)
-        node.blob.visible=false
-      } else {
-        const show=view==='results' || (!p.found && !(id===me.id && state.rules.mode==='echo'))
-        node.actor.root.visible=show
-        node.blob.visible=show && !p.body.wall
+      const self=id===me.id
+      node.root.visible=!!p?.body && (view==='preview'?p===selected:view==='results' || (!p.found && !(self && (state.rules.mode==='echo' || this.firstPerson))))
+      if(!node.root.visible) { node.blob.visible=false; continue }
+      let loc=p.body
+      if(state.phase==='seek' && !p.ready && canRelocate(state.rules.mode,p)) {
+        if(self) loc=this.visual || this.local
+        else { this.interpolate(node,dt); loc=node.loc }
       }
+      setRig(node,loc,this.map,this.stage,t,view==='preview')
     }
     if(this.warm) {
       this.warm.position.y=this.warm.userData.base??1.7
@@ -666,28 +659,37 @@ export class Game {
     this.zoom=1
     this.pitch=p.wall?0:-.14
     this.safeOrbit=null
-    const center=position(p,heights[p.pose]*.52)
+    const center=position(p,sizeOf(this.map,p).h*.5)
+    const face=p.wall?Math.atan2(p.wall.nx,p.wall.nz):p.a+.19
+    // At the start of the search, other players may still be standing on the spawn grid.
+    const blockers=[]
+    if(this.view!=='results') for(const [id,{loc}] of this.actors) {
+      if(id===this.me.id) continue
+      const {rx,rz,h}=sizeOf(this.map,loc)
+      const box=new T.Box3().setFromCenterAndSize(position(loc,h*.5),new T.Vector3(rx*2+.32,h+.2,rz*2+.32))
+      if(!box.containsPoint(center)) blockers.push(box)
+    }
+    const ray=new T.Ray(center),point=new T.Vector3()
     let best=-1
     for(let i=0;i<12;i++) {
-      const yaw=p.a+(p.wall?0:.19)+Math.ceil(i*.5)*(i%2?1:-1)*PI/6
-      const dist=obstruction(this.map,center,center.clone().addScaledVector(circle(yaw,this.pitch),3.29),.08)
+      const yaw=face+Math.ceil(i*.5)*(i%2?1:-1)*(p.wall?.236:PI/6)
+      ray.direction.copy(circle(yaw,this.pitch))
+      let dist=obstruction(this.map,center,ray.at(3.29,point),.08)
+      for(const box of blockers) if(ray.intersectBox(box,point)) dist=Math.min(dist,point.distanceTo(center))
       if(dist>best) { this.yaw=yaw; best=dist }
       if(dist>2.91) break
     }
   }
   updateCamera() {
     const cam=this.camera, loc=this.visual||this.local
-    const portrait=innerWidth<571 && innerHeight>innerWidth && this.painting
-    if(portrait) cam.setViewOffset(innerWidth,innerHeight,0,Math.min(innerHeight*.091,88),innerWidth,innerHeight)
-    else if(cam.view?.enabled) cam.clearViewOffset()
-    const fov=this.hunting || this.firstPerson ? 70/this.zoom : this.painting || this.view==='preview' ? 50 : 64
+    const fov=this.hunting || this.firstPerson ? 70/this.zoom : this.view==='preview' ? 50 : 64
     if(cam.fov!==fov) { cam.fov=fov; cam.updateProjectionMatrix() }
     if(this.hunting || this.firstPerson) {
-      cam.position.copy(position(loc,eyeHeight(loc)-this.rise))
+      cam.position.copy(position(loc,eyeHeight(loc,this.map)-this.rise))
       cam.rotation.set(this.pitch,this.yaw,0,'YXZ')
     } else if(this.follow && this.actors.has(this.follow)) {
       const p=this.actors.get(this.follow).loc
-      cam.position.copy(position(p,eyeHeight(p)))
+      cam.position.copy(position(p,eyeHeight(p,this.map)))
       cam.rotation.set(p.pitch,p.yaw,0,'YXZ')
     } else if(this.fly) {
       cam.position.copy(this.fly)
@@ -695,10 +697,12 @@ export class Game {
     } else {
       const preview=this.view==='preview'
       const result=this.view==='results'
-      const p=preview?{x:0,y:25,z:0,pose:this.focused()?.body.pose||0}:result?this.focused()?.body:this.frozen?this.me.body:loc
+      const p=preview?{x:0,y:25,z:0}:result?this.focused()?.body:this.frozen?this.me.body:loc
       if(!p) return
-      const target=position(p,this.view==='move' && !p.wall && !p.crouch?1.03:heights[p.crouch?4:p.pose]*.52)
-      const dist=(this.painting?(portrait?3.59:2.94):preview?3.35:result?3.22:this.frozen?4.6:4.15)/this.zoom
+      const {h,rx,rz}=sizeOf(this.map,p)
+      const aiming=this.view==='move' && !p.wall
+      const target=position(p,preview?.76:aiming?Math.min(h+.22,ceilingAt(this.map,p.x,p.z)-p.y-.14)-this.rise:h*.5)
+      const dist=(preview?3.35:aiming?Math.max(3,rx*2+1,rz*2+1):clamp(Math.max(h,2*rx,2*rz)*2.1,1.56,6.4))/this.zoom
       if(p.wall) {
         const face=Math.atan2(p.wall.nx,p.wall.nz)
         this.yaw=face+clamp(diffAngle(this.yaw,face),-1.42,1.42)
@@ -706,12 +710,13 @@ export class Game {
       const direction=circle(this.yaw,this.pitch)
       const requested=target.clone().addScaledVector(direction,dist)
       requested.y=Math.max(preview?25.15:.24,requested.y)
-      let reach=obstruction(this.map,target,requested,.075)
-      if(this.painting || this.frozen || result || loc?.wall) {
+      const support=p.wall && this.map.items[p.wall.index]
+      let reach=obstruction(this.map,target,requested,.075,support)
+      if(this.frozen || result || loc?.wall) {
         const previous=this.safeOrbit
-        if(reach<Math.min(dist-.05,1.44) && previous && obstruction(this.map,target,previous.point,.075)>reach+.02) {
+        if(reach<Math.min(dist-.05,1.44) && previous && obstruction(this.map,target,previous.point,.075,support)>reach+.02) {
           requested.copy(previous.point)
-          reach=obstruction(this.map,target,requested,.075)
+          reach=obstruction(this.map,target,requested,.075,support)
           this.yaw=previous.yaw
           this.pitch=previous.pitch
         } else this.safeOrbit={point:requested,yaw:this.yaw,pitch:this.pitch}
@@ -721,24 +726,16 @@ export class Game {
     }
     cam.updateMatrixWorld()
   }
-  intersection(object,x,y) {
-    this.ray.setFromCamera({x:x/innerWidth*2-1,y:1-y/innerHeight*2},this.camera)
-    return this.ray.intersectObject(object,true)[0]
-  }
   snap(x,y) {
     if(this.now<this.shotAt) return
-    const candidates=this.view==='warm'?[this.warm]:Array.from(this.bodies.values(),n=>n.actor.root).filter(g=>g.visible)
+    const candidates=this.view==='warm'?[this.warm]:Array.from(this.bodies.values(),n=>n.root).filter(g=>g.visible)
     this.ray.setFromCamera({x:x/innerWidth*2-1,y:1-y/innerHeight*2},this.camera)
     const hit=this.ray.intersectObjects(candidates,true)[0]
-    let seen=hit && visible(this.map,this.camera.position,hit.point)
-    // Thin decorations such as drapes and hanging laundry can hide a figure without blocking movement.
-    const interior=this.stage.scene.userData.interior
-    if(seen && interior) {
-      this.ray.far=hit.distance-.02
-      seen=!this.ray.intersectObject(interior,true).length
-      this.ray.far=Infinity
-    }
+    const id=hit?.object.parent.parent?.userData.id
+    const seen=hit && visible(this.map,this.camera.position,hit.point,this.find(id)?.body?.wall)
+      && !this.stage.props.blocked(this.ray.ray,hit.distance-.02)
     this.shotAt=this.now+cooldown
+    this.captured=performance.now()
     sound('snap')
     $('#flash')?.animate([{opacity:.49},{opacity:0}],{duration:185})
     if(this.view==='warm') {
@@ -759,96 +756,32 @@ export class Game {
       } else this.flash('Try again','miss')
       return
     }
-    this.send(seen?{type:'snap',id:hit.object.parent.userData.id,x:hit.point.x,y:hit.point.y,z:hit.point.z}:{type:'snap'})
-  }
-  setTool(tool) {
-    this.tool=tool
-    for(const b of document.querySelectorAll('.paintbar .tool')) b.setAttribute('aria-pressed',String(b.dataset.act===tool))
-    this.canvas.style.cursor=tool==='pick'?'crosshair':tool==='hand'?'grab':'none'
-    this.cursor()
+    this.send(seen?{type:'snap',id,x:hit.point.x,y:hit.point.y,z:hit.point.z}:{type:'snap'})
   }
   changeZoom(amount) {
     this.zoom=clamp(this.zoom*Math.exp(amount),this.hunting||this.firstPerson?1:.6,2.6)
-    if(this.painting) {
-      this.updateCamera()
-      this.cursor()
-    }
   }
-  size(value) {
-    this.radius=clamp(value,.016,.45)
-    const slider=$('#radius')
-    if(!slider) return
-    slider.value=this.radius
-    const size=Math.round(this.radius*200)
-    $('#diameter').value=size+' cm'
-    for(const button of document.querySelectorAll('.sizes button')) {
-      button.setAttribute('aria-pressed',String(Number(button.value)===size))
-    }
-    this.cursor()
+  aim() {
+    const id=this.stage.props.aim(this.camera,this.local)
+    const reason=id==null?'':this.local.vy?'Land to copy':copyProp({...this.local},this.map,id)?'':'No room for'
+    if(id===this.aimed && reason===this.copyHint) return
+    this.aimed=id
+    this.copyHint=reason
+    this.stage.props.select(id,!!reason)
+    const label=$('#copy-label')
+    label.hidden=id==null
+    label.classList.toggle('blocked',!!reason)
+    $('.reticle').classList.toggle('aimed',id!=null)
+    if(id!=null) label.lastElementChild.textContent=(reason||'Copy')+' '+this.map.props[id].name.toLowerCase()
   }
-  choose(color,fromWheel=false) {
-    this.color=color
-    $('#custom-color').value=color
-    this.updateMixer?.(fromWheel)
-    for(const b of document.querySelectorAll('.paintbar .swatch')) b.setAttribute('aria-pressed',String(b.dataset.act==='color:'+color))
-    this.setTool('brush')
-  }
-  cursor() {
-    const cursor=$('#brush-cursor')
-    if(!cursor) return
-    const sample=this.keys.has('Space')
-    if(!this.pointer || this.tool!=='brush' && !sample) { cursor.hidden=true; return }
-    const {x,y}=this.pointer
-    const diameter=sample?31:this.radius*innerHeight/(Math.max(.15,this.camera.position.distanceTo(position(this.mine.root.position,heights[this.local.pose]/2))-.155)*Math.tan(this.camera.fov*PI/360))
-    cursor.classList.toggle('sampling',sample)
-    cursor.classList.toggle('fine',diameter<32)
-    Object.assign(cursor.style,{left:x+'px',top:y+'px',width:diameter+'px',height:diameter+'px',color:this.color})
-    cursor.hidden=false
-  }
-  sampleColor() {
-    const {x,y,quiet}=this.sample
-    this.sample=null
-    if(!this.painting) return
-    const gl=this.gl.getContext(),pixel=new Uint8Array(4)
-    gl.readPixels(Math.floor(x*this.canvas.width/innerWidth),this.canvas.height-1-Math.floor(y*this.canvas.height/innerHeight),1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
-    this.choose('#'+Array.from(pixel.slice(0,3),v=>v.toString(16).padStart(2,'0')).join(''))
-    if(quiet) return
-    sound('paint')
-    $('.values .picker').animate([{outline:'2px solid white'},{outline:'2px solid transparent'}],{duration:480})
-  }
-  stroke(point) {
-    if(!this.drag.started) {
-      this.saveUndo()
-      if(!this.drag.erase) this.rememberColor()
-      this.drag.started=true
-    }
-    this.mine.paint(point,this.radius,this.drag.erase?null:this.color)
-    this.dirty=true
-  }
-  saveUndo() {
-    if(this.undoStack.length>24) this.undoStack.shift()
-    this.undoStack.push(this.mine.bytes.slice())
-    this.redoStack.length=0
-    this.historyTools()
-  }
-  rememberColor() {
-    this.recent=[this.color,...this.recent.filter(c=>c!==this.color)].slice(0,7)
-    const row=$('.palette')
-    row.innerHTML=this.swatches()
-  }
-  historyTools() {
-    if(!this.painting) return
-    $('[data-act="undo"]').disabled=!this.undoStack.length
-    $('[data-act="redo"]').disabled=!this.redoStack.length
-  }
-  flush() {
-    if(!this.dirty || !this.mine) return
-    this.dirty=false
-    this.lastSent=this.now
-    this.send({type:'skin',data:this.mine.encode(),finish:this.mine.finish.toArray()})
+  copy(x=innerWidth/2,y=innerHeight/2) {
+    const prop=this.stage.props.aim(this.camera,this.local,{x:x/innerWidth*2-1,y:1-y/innerHeight*2})
+    if(prop==null) return this.flash('Aim at a nearby prop','miss')
+    if(prop===this.aimed && this.copyHint) return
+    this.send({type:'copy',prop})
   }
   action(act,arg) {
-    if(!this.active) return
+    if(!this.active || (this.loading && act!=='inspect')) return
     const p=this.local
     if(act==='inspect') {
       const n=this.state.players.filter(p=>p.body).length
@@ -857,11 +790,12 @@ export class Game {
       const player=this.focused()
       if(this.view==='results') this.placeCamera(player.body)
       $('#inspect-name').textContent=player.name
-      $('#inspect-score').textContent=this.view==='preview'?'Remember this disguise':player.found?'Caught by '+(this.find(player.found)?.name||'a seeker'):'Escaped!'
+      const name=this.map.props[player.body.prop].name
+      $('#inspect-score').textContent=this.view==='preview'?name:name+' · '+(player.found?'Caught by '+(this.find(player.found)?.name||'a seeker'):'Escaped!')
       return
     }
     if(act==='jump') { this.jump=true; return }
-    if(act==='crouch' && this.roaming) {
+    if(act==='crouch' && this.roaming && p.prop==null) {
       this.crouch=!this.crouch
       this.hud()
       return
@@ -880,160 +814,90 @@ export class Game {
       this.send({type:'ping'})
       return
     }
+    const changing=this.state.phase==='seek' && canRelocate(this.state.rules.mode,this.me)
+    if(act==='ready' && (changing || this.state.phase==='hide' && this.me.role==='hide')) {
+      if(p.vy) return notify('Land before locking in.')
+      if(p.prop==null && !this.me.ready) return notify('Copy a prop first. Aim at one and press F.')
+      this.send({type:'ready',ready:!this.me.ready})
+      if(!this.me.ready) sound('ready')
+      return
+    }
     if(this.frozen) {
       if(act==='chirp' && !this.me.found && this.now>=this.chirpAt) {
         this.send({type:'chirp'})
         this.chirpAt=this.now+chirpDelay
       }
       if(act==='watch') {
+        if(this.fly) this.release()
         const ids=this.state.players.filter(q=>this.huntingPlayer(q)).map(q=>q.id)
         this.follow=ids[ids.indexOf(this.follow)+1] || null
         this.fly=null
         this.hud()
       }
       if(act==='fly') {
+        if(this.fly) this.release()
         this.fly=this.fly?null:this.camera.position.clone()
         this.follow=null
         this.hud()
+        if(this.fly) this.captureMouse()
       }
       return
     }
-    if(this.state.phase!=='paint' || this.me.role!=='hide') return
-    if(act==='ready') {
-      if(p.vy) return notify('Land before locking in.')
-      this.flush()
-      this.send({type:'ready',ready:!this.me.ready})
-      if(!this.me.ready) sound('ready')
-      return
-    }
-    if(this.me.ready) return
-    if(act==='paint') {
-      if(p.vy) return notify('Land before painting.')
-      this.release()
-      if(this.painting) {
-        this.flush()
-        this.view='move'
-        this.yaw=this.oldYaw??this.yaw
-        this.pitch=this.oldPitch??-.14
-        this.captureMouse()
-      } else {
-        this.view='paint'
-        this.oldYaw=this.yaw
-        this.oldPitch=this.pitch
-        this.placeCamera(p)
-        this.pointer={x:innerWidth/2,y:innerHeight/2}
-        this.tool='brush'
-      }
-      this.zoom=1
-      this.hud()
-      return
-    }
-    if(act==='pose' || act==='turn' || act==='turn-back') {
-      if(act==='pose') {
-        p.pose=mod((p.crouch?4:p.pose)+1,poses.length)
-        this.crouch=p.crouch=false
-        if(this.firstPerson) {
-          this.third=true
-          this.pitch=-.19
-          this.zoom=1
-        }
-        this.hud()
-      }
-      else p.a+=act==='turn'?PI/8:-PI/8
-      this.send({type:'pose',pose:p.pose,angle:p.a,crouch:p.crouch})
-      return
-    }
-    if(!this.painting) return
-    if(act==='color') return this.choose(arg)
-    if(act==='size') { this.setTool('brush'); return this.size(Number(arg)/200) }
-    if(['hand','brush','pick'].includes(act)) { this.setTool(act); return }
-    if(act==='fill' || act==='erase') {
-      this.saveUndo()
-      if(act==='fill') { this.rememberColor(); this.mine.fill(this.color) }
-      else { this.mine.bytes.set(this.mine.base); this.mine.draw(false) }
-      this.dirty=true
-      sound('paint')
-      this.setTool('brush')
-    }
-    if(act==='undo' || act==='redo') {
-      const [from,to]=act==='undo'?[this.undoStack,this.redoStack]:[this.redoStack,this.undoStack]
-      if(!from.length) return
-      to.push(this.mine.bytes.slice())
-      this.mine.bytes.set(from.pop())
-      this.mine.draw()
-      this.dirty=true
-      this.historyTools()
-    }
-  }
-  swatches() {
-    const palette=[this.map.theme.floor,this.map.theme.accent,'#ffc635','#f27a37','#f24f78','#48b771','#14c9cc','#437fe6','#764cd5','#a06740','#ffffff','#242439']
-    palette.push('#d6aa6a','#7f4645','#fbe5bd','#9b6b55','#753f20','#341d18','#221615','#181315','#16180d','#364127','#555c2a','#7d8746','#3f5355','#888271','#b59e89','#070807')
-    return [...this.recent,...palette.filter(c=>!this.recent.includes(c))].slice(0,28)
-      .map(c=>`<button class="swatch" aria-label="Paint ${c}" data-act="color:${c}" aria-pressed="${c===this.color}" style="--color:${c}">${icon('Check')}</button>`).join('')
-  }
-  paintbar() {
-    return `<div class="paintbar">
-      ${paintOptions(this)}
-      <div class="paint-tools">
-        ${toolbar('brush','Paintbrush','Brush (B) · Hold Shift to erase')}${toolbar('pick','Pipette','Sample a color from the scene (I)')}${toolbar('fill','PaintBucket','Fill whole body (G)')}${toolbar('hand','Hand','Drag to orbit')}
-        ${toolbar('undo','Undo2','Undo (Z)')}${toolbar('redo','Redo2','Redo (Y)')}${toolbar('erase','Eraser','Clear all paint (X)')}
-        <div class="sizes"><label for="radius">Size</label>
-          ${[4,10,19,36,65].map((n,i)=>`<button data-act="size:${n}" title="${n} cm" aria-label="${n} cm brush" value="${n}" style="--dot:${4+3*i}px"></button>`).join('')}
-          <output id="diameter" for="radius"></output>
-        </div>
-        <input type="range" min=".016" max=".45" step=".001" id="radius" aria-label="Brush size" title="Scroll or right-drag to resize" value="${this.radius}">
-      </div>
-      <div class="palette">${this.swatches()}</div>
-    </div>`
+    if(this.view!=='move') return
+    if(act==='copy') this.copy()
+    if(p.prop==null) return
+    if(act==='turn') this.send({type:'turn',dir:Number(arg)})
+    if(act==='reset' && !changing) this.send({type:'reset'})
   }
   hud() {
     const {state,me,view}=this
     const count=state.players.filter(q=>q.body && !q.found && (state.rules.mode!=='echo' || q.id!==me.id)).length
     const seeking=view==='seek', warm=view==='warm', moveMode=view==='move', preview=view==='preview', ready=view==='locked'
-    let label={seek:'Seek',warm:'Warm up',move:'Hide',paint:'Paint',locked:'Locked in',watch:me.found?'Caught':'Stay hidden',preview:'Sneak peek'}[view]
-    const paintReady=state.phase==='paint' && me.role==='hide'
-    const controls=this.roaming || this.fly
+    const changing=state.phase==='seek' && canRelocate(state.rules.mode,me)
+    const label={seek:'Seek',warm:'Warm up',move:changing?'Evade':'Hide',locked:'Locked in',watch:me.found?'Caught':'Stay hidden',preview:'Sneak peek'}[view]
+    const controls=this.mouseLook
     const latched=moveMode && this.local.wall
+    const item=this.map.props[(moveMode || ready?this.local:me.body)?.prop]
     const short=touch||innerWidth<740
-    const message=warm?'Photograph the floating target while hiders paint.':
-      moveMode?latched?'Clinging. Move along the wall or drop to let go.':'Jump toward a wall to cling or press E nearby.':
+    const message=warm?'Photograph the floating target while hiders choose props.':
+      moveMode?latched?'Climb or slide along the wall. Drop to let go.':item?'Find a spot and lock in.':touch?'Tap a nearby object to copy it.':'Aim at a nearby object and click or press F to copy it.':
       ready?'Waiting for the other hiders…':
-      this.painting?this.tool==='pick'?'Select a color anywhere in the scene.':'Paint your disguise. Scroll to resize the brush.':
-      seeking?'Photograph the hidden players.':preview?'Remember the disguises!':
-      this.follow?'Watching '+escape(this.find(this.follow)?.name||'a seeker'):this.fly?'Free camera':me.found?'Spectate until the round ends.':'Stay still. Chirp to risk a clue for bonus points.'
+      seeking?'Photograph the hidden props.':preview?'Remember the disguises!':
+      this.follow?'Watching '+escape(this.find(this.follow)?.name||'a seeker'):this.fly?'Free camera':me.found?'Spectate until the round ends.':changing?'Stay still or unlock to move and copy another prop.':'Chirp to risk a clue for bonus points.'
     const hints=(latched?hotkey('Space','Climb')+hotkey('Ctrl','Descend')+hotkey('A D','Slide')+hotkey('Shift','Drop'):
-      hotkey('WASD','Move')+hotkey('Mouse','Look')+hotkey('Space',moveMode?'Jump / cling':'Jump')+hotkey('Shift','Sprint')+hotkey('C',this.crouch?'Stand':'Crouch'))+'<span id="lock-hint"></span>'
-    const editHelp=hotkey('Wheel','Size')+hotkey('Space','Sample')+hotkey('Shift','Erase')+hotkey('Middle','Orbit')+hotkey('Alt + wheel','Zoom')
+      hotkey('WASD','Move')+hotkey('Mouse','Look')+hotkey('Space',moveMode?'Jump / cling':'Jump')+hotkey('Shift','Sprint')+(!item?hotkey('C',this.crouch?'Stand':'Crouch'):hotkey('Wheel','Zoom')))+'<span id="lock-hint"></span>'
+    this.aimed=undefined
+    this.stage.props.select(null)
     ui.innerHTML=`
       <div class="hud" data-view="${view}">
         <div class="hud-top">
-          <div class="location"><span>${state.practice?'Practice':'Round '+state.round+' / '+state.total}</span><b>${this.map.theme.name}</b></div>
+          <div class="location"><span>${state.practice?'Practice':'Round '+state.round+' / '+state.total}</span><b id="location">${this.map.theme.name}</b></div>
           <div class="clock ${this.hunting?'coral':''}">${icon('Hourglass')}<span>${label}</span><b id="timer">–:––</b></div>
           <div class="hud-right">
-            ${paintReady?`<button class="pill lock" data-act="ready">${icon(ready?'Pencil':'Check')}${ready?'Edit':'Lock in'}${short?'':'<kbd>Enter</kbd>'}</button>`:''}
+            ${ready || moveMode || changing?`<button class="pill lock" data-act="ready">${icon(me.ready?'Footprints':'Check')}${me.ready?'Unlock':'Lock in'}${short?'':'<kbd>Enter</kbd>'}</button>`:''}
             ${state.phase==='seek'?`<div class="pill remaining">${icon('Eye')}<b>${count}</b><span>left</span></div>`:''}
-            ${warm?`<div class="pill remaining">${icon('Camera')}<b id="warm-score">${this.warmScore}</b></div>`:''}
+            ${warm?`<div class="pill remaining">${icon('Camera')}<b id="warm-score">${this.warmScore}</b><span>practice</span></div>`:''}
+            ${fullscreenButton()}
             ${panelButton('pause','Menu','Game menu')}
           </div>
         </div>
         <div id="objective" class="${preview || this.frozen || ready?'sticky':''}">${message}</div>
         ${this.hunting?`<div class="focus-mark"><i></i><i></i><i></i><i></i></div><div class="reticle">${icon('Crosshair')}</div><div id="flash"></div>`:''}
         <div id="reaction" hidden></div>
-        ${this.roaming && !touch?'<div id="capture" hidden>Click to look around</div>':''}
+        ${controls && !touch?'<div id="capture" hidden>Click to look around</div>':''}
         <div id="direction" hidden>${icon('Navigation')}<span></span></div>
         <div id="callout" hidden>${icon('Bird')}Chirp!</div>
-        ${this.painting?'<div id="brush-cursor" hidden></div>':this.firstPerson?'<div class="reticle mark"></div>':''}
+        ${moveMode?`<div class="reticle mark"></div><div id="copy-label" hidden>${touch?icon('Box'):'<kbd>F</kbd>'}<span></span></div>`:''}
+        ${item && !this.hunting && !preview?`<div class="disguise">${icon('Box')} ${item.name}</div>`:''}
         ${preview?this.showcase():''}
-        <div class="hud-bottom ${this.painting?'editing':''}">
-          ${this.painting?this.paintbar():''}
+        <div class="hud-bottom">
           <div class="quick">
-            ${moveMode || this.painting ? `
-              ${this.painting?toolbar('turn-back','RotateCcw','Turn left'):''}
-              ${compact('pose','PersonStanding','<span id="pose-name">'+poses[this.crouch?4:this.local.pose]+'</span>',short?'':'Q')}
-              ${this.painting?toolbar('turn','RotateCw','Turn right (E)'):''}
-              ${moveMode?compact('attach','Magnet',latched?'Drop':'Cling',short?'':'E'):''}
-              ${moveMode && !latched && !short?compact('camera','Eye',this.third?'First person':'Third person','B'):''}
-              ${compact('paint',this.painting?'Footprints':'Palette',this.painting?'Move':'Paint',short?'':'F')}
+            ${moveMode?`
+              ${compact('copy','Box','Copy',short?'':'F')}
+              ${compact('attach','Magnet',latched?'Drop':'Cling',short?'':'E')}
+              ${!latched?(short?toolbar('camera','Eye','Change view'):compact('camera','Eye',this.third?'First person':'Third person','B')):''}
+              ${item?`<div class="turns">${compact('turn:1','RotateCcw','',short?'':'Q')}${compact('turn:-1','RotateCw','',short?'':'R')}</div>
+                ${changing?'':short?toolbar('reset','PersonStanding','Reset disguise'):compact('reset','PersonStanding','Reset','X')}`:''}
             `:''}
             ${this.hunting?`
               ${compact('snap','Camera','Snap',short?'':'F')}
@@ -1042,22 +906,16 @@ export class Game {
             `:''}
             ${this.frozen?`
               ${compact('watch','Eye',this.follow?'Next view':'Watch',short?'':'F')}
-              ${compact('fly','Compass',this.fly?'Orbit':'Fly')}
+              ${compact('fly','Compass',this.fly?'Orbit':'Fly',short?'':'5')}
               ${me.found?'':compact('chirp','Bird','<span id="chirp-text">Chirp</span>',short?'':'H')}`:''}
-            ${touch && this.painting?toolbar('zoom','ZoomIn','Toggle zoom'):''}
           </div>
-          ${controls && !touch?`<div class="keybar">${this.fly?'WASD to fly · Space up · C down':hints}</div>`:''}
-          ${this.painting && !touch?`<div class="keybar">${editHelp}</div>`:''}
+          ${controls && !touch?`<div class="keybar">${this.fly?'WASD to fly · Space up · C down<span id="lock-hint"></span>':hints}</div>`:
+            !touch && !this.follow && !preview?'<div class="keybar">Right-drag to orbit · Wheel to zoom</div>':''}
         </div>
         ${touch && controls?'<div id="joystick"><i></i></div>'+panelButton('jump','MoveUp','Jump','jump'):''}
       </div>`
-    this.canvas.style.cursor=this.hunting?'crosshair':'grab'
-    this.updateMixer=this.painting ? connectMixer(this) : null
-    if(this.painting) { this.setTool(this.tool); this.size(this.radius); this.historyTools() }
-    else if(this.roaming) {
-      this.canvas.style.cursor='crosshair'
-      this.mouseHint()
-    }
+    this.canvas.style.cursor=controls?'crosshair':'grab'
+    if(controls) this.mouseHint()
     if(preview) this.action('inspect','0')
     this.hudTime()
   }
@@ -1066,15 +924,18 @@ export class Game {
     const seconds=Math.max(0,Math.ceil((this.state.ends-this.now)/1000))
     if(this.lastSecond!==seconds) {
       if(seconds<=5 && seconds>0) sound('tick')
-      if(this.view==='preview' && this.lastSecond>=0) this.action('inspect','1')
+      if(this.view==='preview' && this.lastSecond>=0 && seconds && !(seconds%2)) this.action('inspect','1')
       this.lastSecond=seconds
     }
     const timer=$('#timer')
     if(!timer) return
+    const place=$('#location')
+    const {x,z}=this.roaming?this.local:this.camera.position
+    const name=this.map.areas.find(o=>x>=o.x0 && x<=o.x1 && z>=o.z0 && z<=o.z1)?.name||this.map.theme.name
+    if(place && place.textContent!==name) place.textContent=name
     const label=timeText(seconds)
     if(timer.textContent!==label) timer.textContent=label
     timer.parentNode.classList.toggle('urgent',seconds<=10)
-    if(this.painting && seconds<=2 && this.now-(this.lastSent||0)>100) this.flush()
     const cooling=(action,end,txt)=>{
       const btn=$('[data-act="'+action+'"]')
       if(!btn) return
@@ -1102,7 +963,7 @@ export class Game {
     if(this.chirp && this.now<this.chirp.until) {
       const body=this.find(this.chirp.id)?.body
       if(body) {
-        const loc=position(body,1.83).project(this.camera)
+        const loc=position(body,sizeOf(this.map,body).h+.2).project(this.camera)
         if(loc.z<1) {
           mark.hidden=false
           mark.style.left=clamp(loc.x*50+50,8,92)+'%'
@@ -1118,15 +979,17 @@ export class Game {
     this.movement(dt)
     this.updateRigs(time/1000,dt)
     this.updateCamera()
-    this.stage.update(time/1000)
-    if(this.animated.length) this.sparks(time)
-    this.gl.render(this.stage.scene,this.camera)
-    if(this.firstPerson && !this.loading) {
-      this.brush??=makeBrush()
-      this.brush(this.gl,this.camera.aspect,time/1000,this.actors.get(this.me.id).walk,this.color)
+    this.stage.update(this.camera,time/1000)
+    if(this.view==='move' && !this.loading && !modal.open && (this.aimed===undefined || time-this.lastAim>=40)) {
+      this.lastAim=time
+      this.aim()
     }
-    if(this.sample) this.sampleColor()
-    if(this.dirty && this.now-(this.lastSent||0)>420) this.flush()
+    if(this.animated.length) this.sparks(time)
+    const frame=this.lighting.render(this.stage,this.camera)
+    if(frame && this.hunting && !this.loading && this.zoom<1.85 && this.camera.aspect>1.3) {
+      this.viewfinder??=makeViewfinder(this.lighting.mirror.hall.value)
+      this.viewfinder(this.gl,this.camera.aspect,time/1000,this.actors.get(this.me.id).walk,this.zoom,time-this.captured,frame,this.now>=this.shotAt)
+    }
     this.hudTime()
     this.raf=requestAnimationFrame(this.loop)
   }

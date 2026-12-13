@@ -1,4 +1,4 @@
-import { $,ui,modal,icon,avatar,panelButton,notify,escape,dialog } from './ui.js'
+import { $,ui,modal,icon,avatar,panelButton,fullscreenButton,notify,escape,dialog } from './ui.js'
 import { settings,audioOn,sound,applySound } from './sound.js'
 import { levels } from './levels.js'
 import { colors,defaultRules,modes,limits,maxPlayers,timeText } from './rules.js'
@@ -9,13 +9,13 @@ const profile=JSON.parse(localStorage.getItem('hue-player')||'null') || {
   name:['Mango','Papaya','Pixel','Boba','Pickle','Soda','Pudding','Tango'][Math.floor(Math.random()*8)]+Math.floor(10+Math.random()*90),tint:0
 }
 let invitation=new URLSearchParams(location.search).get('room')?.toUpperCase() || ''
-let ticket=JSON.parse(sessionStorage.getItem('hue-room')||'null')
+let ticket=JSON.parse(sessionStorage.getItem('snap-room')||'null')
 if(invitation && ticket && invitation!==ticket.code) ticket=null
-let state,game,solo,ws,online=false,retry=0,practiceMap=defaultRules.map,practiceRole='seek',draftTint=0,backDialog
+let state,game,solo,ws,online=false,retry=0,practiceMap=defaultRules.map,practiceRole='hide',draftTint=0,backDialog
 const session=value=>{
   ticket=value
-  if(value) sessionStorage.setItem('hue-room',JSON.stringify(value))
-  else sessionStorage.removeItem('hue-room')
+  if(value) sessionStorage.setItem('snap-room',JSON.stringify(value))
+  else sessionStorage.removeItem('snap-room')
 }
 const urlFor=code=>{
   const url=new URL(location.href)
@@ -125,7 +125,7 @@ function receive(m) {
       document.body.dataset.screen=m.phase==='lobby'?'lobby':m.phase==='results'?'results':'game'
     }
     if(m.phase==='lobby') {
-      game?.stop()
+      if(game?.active) game.stop()
       lobby()
     } else if(m.phase==='results') {
       if(!game?.active || !prev) {
@@ -164,7 +164,7 @@ function startSolo() {
     const data=structuredClone(message)
     queueMicrotask(()=>{ if(solo===room) receive(data) })
   },practiceRole)
-  room.rules={...defaultRules,map:practiceMap,rounds:1,paint:90,seek:100}
+  room.rules={...defaultRules,map:practiceMap,rounds:1,hide:90,seek:100}
   for(let i=0;i<(practiceRole==='seek'?3:1);i++) room.add(['Pico','Kiwi','Fizz'][i],i+1,null,practiceRole==='seek'?'hide':'seek',true)
   room.start(Date.now())
   room.interval=setInterval(()=>room.tick(Date.now()),50)
@@ -196,7 +196,7 @@ function tools() {
   return `<div class="tools">
     ${panelButton('sound',settings.mute?'VolumeX':'Volume2',settings.mute?'Unmute':'Mute')}
     ${panelButton('settings','Settings','Settings')}
-    ${document.fullscreenEnabled?panelButton('full',document.fullscreenElement?'Minimize':'Maximize','Toggle fullscreen'):''}
+    ${fullscreenButton()}
   </div>`
 }
 function home() {
@@ -209,7 +209,7 @@ function home() {
       ${tools()}
     </div>
     <div class="start">
-      <h1><img class="logo" src="title.webp" alt="Hue &amp; Seek" fetchpriority="high" draggable="false"></h1>
+      <h1><img class="logo" src="title.webp" alt="Hide &amp; Snap" fetchpriority="high" draggable="false"></h1>
       <nav class="menu" aria-label="Play">
         <button class="chunk gold" data-act="create">${icon('CirclePlus')}Create room</button>
         <button class="chunk cyan" data-act="join">${icon('LogIn')}Join room</button>
@@ -228,7 +228,7 @@ function nickname() {
 function edit() {
   draftTint=profile.tint
   dialog('Your player',`
-    <form id="edit">
+    <form id="edit" novalidate>
       <div class="profile-edit"><span class="portrait">${avatar(draftTint)}</span>${nickname()}</div>
       <div class="color-row">
         ${colors.map((c,i)=>`<button type="button" class="swatch" style="--color:${c}" data-act="tint:${i}" aria-label="Choose ${['lime','pink','aqua','orange','purple','yellow','blue','peach'][i]}" aria-pressed="${i===draftTint}">${icon('Check')}</button>`).join('')}
@@ -239,7 +239,7 @@ function edit() {
 }
 function join() {
   dialog('Join room',`
-    <form id="join">
+    <form id="join" novalidate>
       ${nickname()}
       <label class="field">Room code<input name="code" placeholder="ABC123" value="${escape(invitation.slice(0,6))}" class="code" maxlength="6" minlength="6" spellcheck="false" autocomplete="off" required></label>
       <div role="alert"></div>
@@ -270,19 +270,19 @@ function practice() {
   dialog('Practice',`
     ${carousel(practiceMap,true,'practice-map')}
     <div class="tabs">
-    ${['seek','hide'].map(t=>`<button data-act="practice-role:${t}" aria-pressed="${practiceRole===t}">${icon(t==='hide'?'Palette':'Camera')}${t==='hide'?'Hide':'Seek'}</button>`).join('')}
+    ${['hide','seek'].map(t=>`<button data-act="practice-role:${t}" aria-pressed="${practiceRole===t}">${icon(t==='hide'?'Box':'Camera')}${t==='hide'?'Hide':'Seek'}</button>`).join('')}
     </div>
-    <p class="explain">${practiceRole==='seek'?'Find three hidden players. Click each one to take a photo.':'Paint yourself to blend in. Stay hidden from a roaming bot.'}</p>
+    <p class="explain">${practiceRole==='seek'?'Find three hidden players. Click each one to take a photo.':'Copy a prop and hide from a roaming bot.'}</p>
     <button class="chunk gold" data-act="solo">${icon('Play')}Start practice</button>`,'practice')
 }
 function help() {
   dialog('How to play',`
     <div class="guide">
       <article><span>${icon('UsersRound')}</span><div><h3>Pick your team</h3><p>Create a room, copy the invite and share it with friends. Add bots to fill empty spots.</p></div></article>
-      <article><span>${icon('Magnet')}</span><div><h3>Find a spot</h3><p>Move with <b>WASD</b> and jump with <b>Space</b>. Jump toward a wall or press <b>E</b> to cling. Use <b>WASD</b> to climb and slide. Drop with <b>Shift</b>. Pose with <b>Q</b>.</p></div></article>
-      <article><span>${icon('Paintbrush')}</span><div><h3>Blend in</h3><p>Press <b>F</b> to paint. Hold <b>Space</b> to sample the background. Scroll to resize, middle-drag to orbit, <b>Alt</b> + scroll to zoom. Paint with left click, fill with <b>G</b>. Lock in with <b>Enter</b>.</p></div></article>
+      <article><span>${icon('Box')}</span><div><h3>Become a prop</h3><p>Aim at an object within 8 m. Click or press <b>F</b> when it glows gold. Red means you need more space or must land first. <b>Q</b> and <b>R</b> rotate, <b>B</b> changes view and <b>X</b> resets your disguise. <b>Enter</b> locks it in. In Prop Hunt, unlock to move and copy again.</p></div></article>
+      <article><span>${icon('Magnet')}</span><div><h3>Find a spot</h3><p>Move with <b>WASD</b> and jump with <b>Space</b>. Jump toward a wall or press <b>E</b> to cling. Use <b>WASD</b> to climb and slide. Drop with <b>Shift</b>.</p></div></article>
       <article><span>${icon('Camera')}</span><div><h3>Catch them on camera</h3><p>Move your mouse to look. Aim at a player and click or press <b>F</b>. <b>V</b> frees the cursor. Zoom with the wheel. Press <b>R</b> for a clue. Find everyone before time runs out.</p></div></article>
-      <div class="hint">On touchscreens, use the stick to move and swipe to look. Tap a suspect to take a photo.</div>
+      <div class="hint">On touchscreens, use the stick to move and swipe to look. Tap a prop to copy it or a suspect to take a photo.</div>
     </div>
     <button class="chunk gold" data-act="close">Got it</button>`,'instructions')
 }
@@ -292,7 +292,9 @@ function options() {
     ${[['music','Music',0,100,1],['effects','Sound effects',0,100,1],['sensitivity','Look speed',.25,2.5,.05]].map(([key,title,min,max,step])=>
       `<label>${title}<span id="val-${key}">${settings[key]}</span>
        <input name="${key}" type="range" min="${min}" max="${max}" step="${step}" value="${settings[key]}"></label>`).join('')}
-      <label>Graphics<select name="quality">${[['auto','Balanced'],['high','High detail'],['low','Performance']].map(([key,name])=>`<option value="${key}" ${settings.quality===key?'selected':''}>${name}</option>`).join('')}</select></label>
+      <div class="quality" role="group" aria-label="Graphics"><b>Graphics</b>
+        ${[['low','Fast'],['auto','Balanced'],['high','High']].map(([key,name])=>`<button data-act="quality:${key}" aria-pressed="${settings.quality===key}">${name}</button>`).join('')}
+      </div>
     </div>
     <button class="chunk gold" data-act="close">Done</button>`,'settings')
 }
@@ -302,6 +304,7 @@ function pause() {
   dialog('Game menu',`
     <div class="pause">
       <button class="chunk gold" data-act="close">${icon('Play')}Resume</button>
+      ${fullscreenButton(true)}
       <button class="chunk" data-act="help">${icon('CircleQuestionMark')}How to play</button>
       <button class="chunk" data-act="settings">${icon('Settings')}Settings</button>
       ${!solo && state.me===state.host?'<button class="flat" data-act="stop">End match for everyone</button>':''}
@@ -313,38 +316,40 @@ function confirmLeave(all=false) {
     <div class="row"><button class="chunk" data-act="close">Cancel</button><button class="chunk red" data-act="${all?'lobby':'leave'}">${all?'End match':'Leave'}</button></div>`)
 }
 
-function playerRow(p,host,echo) {
+function playerRow(p) {
   const me=p.id===state.me
-  const swap=!echo && (me || host)
-  return `<div class="player ${p.online?'':'away'}">
+  return `<div class="player" data-member="${p.id}">
     <span class="face">${avatar(p.tint)}</span>
     <div class="name"><b>${escape(p.name)}</b>${me?'<small>You</small>':''}</div>
-    ${p.id===state.host?'<span class="crown" title="Host">'+icon('Crown')+'</span>':''}
+    <span class="crown" title="Host" aria-label="Host">${icon('Crown')}</span>
     ${p.bot?'<span class="bot">Bot</span>':''}
-    ${p.online?'':'<small>Offline</small>'}
-    ${swap?panelButton('move:'+p.id,'ArrowRightLeft','Switch team','bare'):''}
-    ${host && !me?panelButton('kick:'+p.id,'X','Remove player','bare'):''}
+    <small class="offline">Offline</small>
+    ${panelButton('move:'+p.id,'ArrowRightLeft','Switch team','bare')}
+    ${me?'':panelButton('kick:'+p.id,'X','Remove player','bare')}
   </div>`
 }
-function teams(host) {
-  const echo=state.rules.mode==='echo',cup=state.rules.mode==='cup'
-  return (echo?['hide']:['hide','seek']).map(t=>{
-    const list=state.players.filter(p=>echo || p.team===t)
-    const hide=t==='hide'
-    const title=echo?'Everyone':cup?(hide?'Lime · Hide first':'Berry · Seek first'):(hide?'Hiders':'Seekers')
-    return `<section class="team ${t}">
-      <header><h3>${icon(hide?'Palette':'Camera')}${title}<small>${list.length}</small></h3>
-      ${host && state.players.length<maxPlayers?`<button class="add" data-act="bot:${t}" aria-label="Add bot to ${title}">${icon('Plus')}Bot</button>`:''}</header>
-      ${list.map(p=>playerRow(p,host,echo)).join('') || `<button class="empty" data-act="switch:${t}">Join ${title.toLowerCase()}</button>`}
-    </section>`
-  }).join('')
+function team(t) {
+  return `<section class="team ${t}">
+    <header>
+      <h3>${icon(t==='hide'?'Box':'Camera')}<span></span><small></small></h3>
+      <button class="add" data-act="bot:${t}">${icon('Plus')}Bot</button>
+    </header>
+    <div class="members"></div>
+    <button class="empty" data-act="switch:${t}"></button>
+  </section>`
 }
-function lobby() {
-  const {rules,code,me,host,players}=state,edit=me===host
-  const mode=modes.find(m=>m.id===rules.mode)
-  const option=(key,label,values,format=v=>v)=>`
-    <label>${label}<select name="${key}" ${edit?'':'disabled'}>${values.map(v=>`<option ${v===rules[key]?'selected':''} value="${v}">${format(v)}</option>`).join('')}</select></label>`
-  const scroll=$('.roster')?.scrollTop||0
+function counter(key,label) {
+  return `<div class="counter" role="group" aria-labelledby="label-${key}">
+    <span id="label-${key}">${label}</span>
+    <div class="stepper">
+      <button data-act="step:${key}" value="-1" aria-label="Decrease ${label.toLowerCase()}">${icon('Minus')}</button>
+      <output name="${key}"></output>
+      <button data-act="step:${key}" value="1" aria-label="Increase ${label.toLowerCase()}">${icon('Plus')}</button>
+    </div>
+  </div>`
+}
+function openRoom() {
+  const symbols={classic:'Box',switch:'ArrowRightLeft',echo:'Copy',memory:'ScanEye',cup:'Trophy'}
   ui.innerHTML=`
     <div class="header">
       <button class="back" data-act="leave">${icon('ArrowLeft')}Leave</button>
@@ -352,32 +357,101 @@ function lobby() {
     </div>
     <section class="lobby">
       <div class="room-top">
-        <h2>Game room</h2>
+        <h2><img src="title.webp" alt="Hide &amp; Snap">Game room</h2>
         <button class="invite" data-act="invite" title="Copy invite link">
-          <span>Room code</span><strong>${code}</strong><b>${icon('Copy')}<span>Copy invite</span></b>
+          <span>Room code</span><strong>${state.code}</strong><b>${icon('Copy')}<span>Copy invite</span></b>
         </button>
       </div>
       <div class="room-inner">
         <div class="config">
-          ${carousel(rules.map,edit)}
-          <div class="mode">${option('mode','Mode',modes.map(m=>m.id),v=>modes.find(m=>m.id===v).name)}</div>
-          <p>${mode.info}</p>
-          <div class="times">
-            ${option('rounds',mode.id==='cup'?'Pairs':'Rounds',limits.rounds)}
-            ${option('paint','Hide time',limits.paint,timeText)}
-            ${option('seek','Seek time',limits.seek,timeText)}
+          ${carousel(state.rules.map,true)}
+          <div class="modes" role="group" aria-label="Match mode">
+            ${modes.map(m=>`<button data-act="mode:${m.id}">${icon(symbols[m.id])}<span>${m.name}</span></button>`).join('')}
           </div>
-          <label class="toggle"><input name="rotate" type="checkbox" ${rules.rotate?'checked':''} ${edit?'':'disabled'}>Rotate maps</label>
+          <p id="mode-info"></p>
+          <div class="times">
+            ${counter('rounds','Rounds')}
+            ${counter('hide','Hide time')}
+            ${counter('seek','Seek time')}
+          </div>
+          <button role="switch" class="rotation" data-act="rotate"><i></i> Rotate maps</button>
         </div>
         <div class="players">
-          <h3>${icon('UsersRound')}Players <span>${players.length} / ${maxPlayers}</span></h3>
-          <div class="roster">${teams(edit)}</div>
-          ${edit?`<button class="chunk gold" data-act="start">${icon('Play')}Start match</button>`:'<div class="waiting">Waiting for the host…</div>'}
+          <h3>${icon('UsersRound')}Players <span></span></h3>
+          <div class="roster">${team('hide')}${team('seek')}</div>
+          <button class="chunk gold" data-act="start">${icon('Play')}Start match</button>
+          <div class="waiting">Waiting for the host…</div>
         </div>
       </div>
     </section>`
-  $('.roster').scrollTop=scroll
 }
+function lobby() {
+  const {rules,me,host,players}=state,edit=me===host
+  if(!$('.lobby')) openRoom()
+  // Keep the controls, game room, scroll containers and player rows mounted across snapshots.
+  const mode=modes.find(m=>m.id===rules.mode)
+  const echo=mode.id==='echo',cup=mode.id==='cup'
+  const map=levels[rules.map]
+  const preview=$('.config .map img')
+  if(preview.alt!==map.name) {
+    preview.src=map.id+'.webp'
+    preview.alt=map.name
+    $('.config .map strong').textContent=map.name
+    $('.config .dots i.on').classList.remove('on')
+    $('.config .dots').children[rules.map].classList.add('on')
+  }
+  for(const b of ui.querySelectorAll('.map button')) b.hidden=!edit
+  for(const b of ui.querySelectorAll('.modes button')) {
+    b.disabled=!edit
+    b.setAttribute('aria-pressed',String(b.dataset.act==='mode:'+mode.id))
+  }
+  $('#mode-info').textContent=mode.info
+  $('#label-rounds').textContent=cup?'Pairs':'Rounds'
+  for(const el of ui.querySelectorAll('.stepper output')) {
+    const k=el.name,value=rules[k]
+    el.value=k==='rounds'?value:timeText(value)
+    el.previousElementSibling.disabled=!edit || value===limits[k][0]
+    el.nextElementSibling.disabled=!edit || value===limits[k].at(-1)
+  }
+  $('.rotation').disabled=!edit
+  $('.rotation').setAttribute('aria-checked',String(rules.rotate))
+  $('.players>h3 span').textContent=players.length+' / '+maxPlayers
+  $('.players .chunk').hidden=!edit
+  $('.waiting').hidden=edit
+  const roster=$('.roster'),scroll=roster.scrollTop,focus=document.activeElement
+  for(const row of roster.querySelectorAll('.player')) {
+    if(!players.some(p=>p.id===Number(row.dataset.member))) row.remove()
+  }
+  for(const t of ['hide','seek']) {
+    const section=$('.team.'+t),members=section.querySelector('.members')
+    const list=players.filter(p=>echo?t==='hide':p.team===t)
+    const title=echo?'Everyone':cup?(t==='hide'?'Lime · Hide first':'Berry · Seek first'):(t==='hide'?'Hiders':'Seekers')
+    section.hidden=echo && t==='seek'
+    section.querySelector('h3 span').textContent=title
+    section.querySelector('h3 small').textContent=list.length
+    const add=section.querySelector('.add')
+    add.hidden=!edit || players.length>=maxPlayers
+    add.setAttribute('aria-label','Add bot to '+title)
+    const join=section.querySelector('.empty')
+    join.textContent='Join '+title.toLowerCase()
+    join.hidden=!!list.length
+    for(const p of list) {
+      let row=roster.querySelector('[data-member="'+p.id+'"]')
+      if(!row) {
+        members.insertAdjacentHTML('beforeend',playerRow(p))
+        row=members.lastElementChild
+      } else if(row.parentElement!==members) members.append(row)
+      row.classList.toggle('away',!p.online)
+      row.querySelector('.offline').hidden=p.online
+      row.querySelector('.crown').hidden=p.id!==host
+      row.querySelector('[data-act^="move:"]').hidden=echo || (!edit && p.id!==me)
+      if(p.id!==me) row.querySelector('[data-act^="kick:"]').hidden=!edit
+    }
+  }
+  if(roster.contains(focus) && document.activeElement!==focus) focus.focus({preventScroll:true})
+  roster.scrollTop=scroll
+}
+
 function results() {
   const {players,rules,cup,me,host,winner,round,total}=state
   const last=round===total
@@ -460,7 +534,16 @@ document.addEventListener('click',e=>{
       else practiceMap=Number(arg)
       modal.close()
       break
-    case 'map': send({type:'set',key:'map',value:cycle(state.rules.map,Number(arg))}); break
+    case 'quality':
+      settings.quality=arg
+      for(const b of modal.querySelectorAll('.quality button')) b.setAttribute('aria-pressed',String(b===button))
+      if(game?.active) game.resize()
+      applySound()
+      break
+    case 'map': send({type:'adjust',key:'map',delta:Number(arg)}); break
+    case 'mode': send({type:'set',key:'mode',value:arg}); break
+    case 'step': send({type:'adjust',key:arg,delta:Number(button.value)}); break
+    case 'rotate': send({type:'set',key:'rotate',value:!state.rules.rotate}); break
     case 'move': {
       const q=state.players.find(p=>p.id===Number(arg))
       if(q) send({type:'team',id:q.id,team:q.team==='hide'?'seek':'hide'})
@@ -497,6 +580,10 @@ modal.addEventListener('submit',e=>{
   const data=new FormData(e.target)
   const name=data.get('nickname').replace(/[\p{C}<>]/gu,'').trim()
   if(!name) { modal.querySelector('[role=alert]').textContent='Enter a nickname.'; return }
+  if(e.target.id==='join' && !/^[a-zA-Z0-9]{6}$/.test(data.get('code').trim())) {
+    modal.querySelector('[role=alert]').textContent='Enter the six characters on your invite.'
+    return
+  }
   profile.name=name
   if(e.target.id==='edit') profile.tint=draftTint
   localStorage.setItem('hue-player',JSON.stringify(profile))
@@ -508,16 +595,15 @@ modal.addEventListener('input',e=>{
   const el=e.target
   if(el.name==='code') el.value=el.value.toUpperCase().replace(/[^A-Z0-9]/g,'')
   if(!el.closest('.options')) return
-  settings[el.name]=el.name==='quality'?el.value:Number(el.value)
+  settings[el.name]=Number(el.value)
   if(el.type==='range') $('#val-'+el.name).textContent=el.value
-  if(el.name==='quality') game?.resize()
   applySound()
 })
-ui.addEventListener('change',e=>{
-  const el=e.target
-  if(el.closest('.config')) send({type:'set',key:el.name,value:el.type==='checkbox'?el.checked:el.name==='mode'?el.value:Number(el.value)})
+document.addEventListener('fullscreenchange',()=>{
+  for(const button of document.querySelectorAll('[data-act="full"]')) {
+    button.outerHTML=fullscreenButton(button.classList.contains('chunk'))
+  }
 })
-document.addEventListener('fullscreenchange',()=>{ if($('.tools')) $('.tools').outerHTML=tools() })
 setInterval(()=>{
   if(!state?.ends || state.phase!=='results') return
   const label=$('.next-time')
