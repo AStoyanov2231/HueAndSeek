@@ -444,7 +444,10 @@ export class Game {
       if(e.repeat || this.loading) return
       if(e.code==='KeyG' && !e.metaKey && !e.ctrlKey && !e.altKey) $('#ui [data-act="full"]')?.click()
       if(e.code==='KeyV' && this.mouseLook) {
-        if(this.locked) this.release()
+        if(this.locked) {
+          document.body.classList.add('cursor-released')
+          this.release()
+        }
         else this.captureMouse()
         return
       }
@@ -512,6 +515,7 @@ export class Game {
     canvas.addEventListener('pointerup',up)
     canvas.addEventListener('pointercancel',up)
     document.addEventListener('pointerlockchange',()=>{
+      if(this.locked) document.body.classList.remove('cursor-released')
       this.mouseHint()
       if(!this.locked && !this.unlocking && this.active && this.mouseLook && !modal.open) this.pause()
       this.unlocking=false

@@ -48,6 +48,7 @@ button svg { pointer-events:none }
 body[data-screen=lobby] #backdrop::after { background:#06213d7a; backdrop-filter:blur(5px) }
 #ui { position:relative }
 #scene { outline:none; touch-action:none }
+:fullscreen body[data-screen=game]:not(.cursor-released):not(:has(#modal[open])) :is(#scene,#ui *) { cursor:none !important }
 body.loading::after {
   content:'Loading ' attr(data-map) '…'; position:fixed; inset:0; z-index:12; display:grid;
   place-content:center; background:linear-gradient(#0b1528aa,#131727e6),#162239 var(--stage-preview) center/cover;

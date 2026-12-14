@@ -600,6 +600,7 @@ modal.addEventListener('input',e=>{
   applySound()
 })
 document.addEventListener('fullscreenchange',()=>{
+  document.body.classList.remove('cursor-released')
   for(const button of document.querySelectorAll('[data-act="full"]')) {
     button.outerHTML=fullscreenButton(button.classList.contains('chunk'))
   }
